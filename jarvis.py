@@ -377,6 +377,8 @@ def task_cancel(task_id):
 register_dealwork_routes(app, require_access_key, require_frontend)
 register_heartbeat_route(app, require_access_key)
 start_heartbeat()
+from mcp_server import register_mcp_routes
+register_mcp_routes(app, task_stats)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
