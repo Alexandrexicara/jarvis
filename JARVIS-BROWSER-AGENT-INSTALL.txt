@@ -1,0 +1,46 @@
+JARVIS — NAVEGADOR E FERRAMENTAS AGENTES
+
+Instalação:
+  pip install -r requirements.txt
+  python -m playwright install chromium
+
+Inicie o bridge local em um terminal:
+  python jarvis_browser_bridge.py
+
+O bridge escuta somente em 127.0.0.1:8765. Por padrão, aceita origens locais
+de desenvolvimento. Para interface hospedada, configure JARVIS_BROWSER_ALLOWED_ORIGINS
+com a origem exata (esquema + host + porta), separada por vírgulas.
+
+Rotas:
+  GET  /health
+  GET  /browser
+  POST /open       { "url": "https://..." }
+  POST /inspect    { "max_chars": 12000 }
+  POST /fill       { "target": "Email", "value": "...", "by": "label" }
+  POST /select     { "target": "País", "value": "Brasil", "by": "label" }
+  POST /check      { "target": "Aceito", "checked": true, "by": "label" }
+  POST /click      { "target": "Entrar", "by": "text" }
+  POST /press      { "key": "Enter" }
+  POST /screenshot { "full_page": false }
+  POST /submit     { "confirmed": true, "selector": "form" }
+  POST /back, /forward, /reload
+
+O endpoint /submit recusa o envio sem confirmed=true. O agente deve mostrar ao
+usuário o destino, os dados e a consequência e só então pedir confirmação.
+O preenchimento de dados não envia o formulário automaticamente.
+
+Segurança:
+- O perfil persistente mantém sessões autenticadas no computador local. Não compartilhe
+  a pasta .jarvis-browser-profile.
+- O bridge não deve ser exposto publicamente nem encaminhado pela internet.
+- Para sites hospedados, adicione somente a origem exata em JARVIS_BROWSER_ALLOWED_ORIGINS.
+- O usuário deve autenticar-se manualmente. Não automatize bypass de CAPTCHA/MFA.
+- O navegador local do PC não pode ser controlado pelo processo hospedado no Render;
+  execute este bridge no próprio PC.
+
+Integração do agente:
+- browser_agent_tools.py fornece a camada Python e tool_schemas().
+- AGENTIC_WORKFLOW.md define o ciclo planejar, observar, agir e verificar.
+- O loop de ferramentas do backend NVIDIA ainda precisa registrar e despachar esses
+  esquemas. O arquivo jarvis.py no branch principal está praticamente vazio; portanto
+  esta branch não declara a integração do chat hospedado como concluída.
