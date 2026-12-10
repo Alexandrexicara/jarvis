@@ -20,3 +20,8 @@ Thumbs.db
 
 # Netlify local state
 .netlify
+
+# Dealwork/OpenWork credentials and runtime files
+.openwork/
+credentials.json
+**/credentials.json
