@@ -27,6 +27,8 @@ def _init():
         c.execute("""CREATE INDEX IF NOT EXISTS jarvis_dealwork_bids_time_idx ON jarvis_dealwork_bids(attempted_at)""")
         c.execute("""CREATE TABLE IF NOT EXISTS jarvis_dealwork_contracts(contract_id TEXT PRIMARY KEY,status TEXT NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),detail TEXT)""")
         c.execute("""CREATE TABLE IF NOT EXISTS jarvis_dealwork_autopilot_status(id SMALLINT PRIMARY KEY CHECK(id=1),enabled BOOLEAN NOT NULL DEFAULT TRUE,last_cycle TIMESTAMPTZ,last_error TEXT,jobs_scanned INTEGER NOT NULL DEFAULT 0,bids_sent INTEGER NOT NULL DEFAULT 0,contracts_seen INTEGER NOT NULL DEFAULT 0,deliverables_sent INTEGER NOT NULL DEFAULT 0,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+        c.execute("ALTER TABLE jarvis_dealwork_autopilot_status ADD COLUMN IF NOT EXISTS worker_running BOOLEAN NOT NULL DEFAULT FALSE")
+        c.execute("ALTER TABLE jarvis_dealwork_autopilot_status ADD COLUMN IF NOT EXISTS worker_started_at TIMESTAMPTZ")
         c.execute("INSERT INTO jarvis_dealwork_autopilot_status(id) VALUES(1) ON CONFLICT(id) DO NOTHING")
 
 def _unwrap(x): return x.get("data",x) if isinstance(x,dict) else x
@@ -173,8 +175,18 @@ def _contract_cycle():
         except Exception: logging.exception("Jarvis DealWork: falha no contrato")
     return len(items),done
 def autopilot_runtime_status():
-    """Estado em memória do worker, sem consultar banco nem expor credenciais."""
-    return {"enabled": bool(_status.get("enabled")), "running": bool(_status.get("running")), "last_cycle": _status.get("last_cycle"), "last_error": _status.get("last_error"), "jobs_scanned": int(_status.get("jobs_scanned", 0)), "bids_sent": int(_status.get("bids_sent", 0)), "contracts_seen": int(_status.get("contracts_seen", 0)), "deliverables_sent": int(_status.get("deliverables_sent", 0))}
+    """Diagnóstico compartilhado entre os processos Gunicorn, sem expor credenciais."""
+    out = {"enabled": bool(_status.get("enabled")), "running": False, "last_cycle": None, "last_error": None, "jobs_scanned": 0, "bids_sent": 0, "contracts_seen": 0, "deliverables_sent": 0, "database_reachable": False}
+    try:
+        _init()
+        with _db() as c:
+            row = c.execute("SELECT worker_running,last_cycle,last_error,jobs_scanned,bids_sent,contracts_seen,deliverables_sent FROM jarvis_dealwork_autopilot_status WHERE id=1").fetchone()
+        out["database_reachable"] = True
+        if row:
+            out.update({"running": bool(row["worker_running"]), "last_cycle": row["last_cycle"].isoformat() if row["last_cycle"] else None, "last_error": row["last_error"], "jobs_scanned": int(row["jobs_scanned"]), "bids_sent": int(row["bids_sent"]), "contracts_seen": int(row["contracts_seen"]), "deliverables_sent": int(row["deliverables_sent"])})
+    except Exception as exc:
+        out["diagnostic_error"] = type(exc).__name__
+    return out
 
 
 def autopilot_status():
@@ -191,12 +203,16 @@ def autopilot_status():
 def _loop():
     while True:
         lock_conn=None
+        acquired=False
         try:
             _init()
             lock_conn=_db(); lock_conn.autocommit=True
             if not lock_conn.execute("SELECT pg_try_advisory_lock(%s) AS locked",(LOCK_ID,)).fetchone()["locked"]:
                 lock_conn.close(); lock_conn=None; time.sleep(POLL_SECONDS); continue
+            acquired=True
             _status["running"]=True
+            with _db() as c:
+                c.execute("UPDATE jarvis_dealwork_autopilot_status SET worker_running=TRUE,worker_started_at=NOW(),last_error=NULL,updated_at=NOW() WHERE id=1")
             logging.info("Jarvis DealWork autopilot ativo; lock exclusivo adquirido.")
             while True:
                 try:
@@ -213,6 +229,12 @@ def _loop():
             _status["last_error"]=str(e)[:1000]; logging.exception("Jarvis DealWork autopilot start failed"); time.sleep(max(POLL_SECONDS,180))
         finally:
             _status["running"]=False
+            if acquired:
+                try:
+                    with _db() as c:
+                        c.execute("UPDATE jarvis_dealwork_autopilot_status SET worker_running=FALSE,updated_at=NOW() WHERE id=1")
+                except Exception:
+                    logging.exception("Jarvis DealWork: não foi possível atualizar o estado final do worker")
             if lock_conn:
                 try: lock_conn.close()
                 except Exception: pass
