@@ -46,7 +46,31 @@ def _ask(system,prompt,tokens=1200):
     if not NVIDIA_API_KEY: raise RuntimeError("NVIDIA_API_KEY ausente.")
     r=requests.post(NVIDIA_BASE_URL+"/chat/completions",headers={"Authorization":"Bearer "+NVIDIA_API_KEY,"Content-Type":"application/json"},json={"model":NVIDIA_MODEL,"messages":[{"role":"system","content":system},{"role":"user","content":prompt}],"temperature":0.15,"max_tokens":tokens,"stream":False},timeout=90)
     if not r.ok: raise RuntimeError("NVIDIA HTTP %s: %s"%(r.status_code,r.text[:400]))
-    return r.json()["choices"][0]["message"]["content"].strip()
+    data=r.json()
+    choices=data.get("choices") or []
+    if not choices: raise RuntimeError("NVIDIA retornou resposta sem choices.")
+    message=choices[0].get("message") or {}
+    content=message.get("content")
+    if isinstance(content,list):
+        content="\\n".join(str(part.get("text","")) for part in content if isinstance(part,dict) and part.get("type") in ("text","output_text"))
+    if not isinstance(content,str) or not content.strip():
+        finish=choices[0].get("finish_reason","unknown")
+        retry_tokens=min(max(tokens*4,3000),12000)
+        if finish=="length" and retry_tokens>tokens:
+            retry=requests.post(NVIDIA_BASE_URL+"/chat/completions",headers={"Authorization":"Bearer "+NVIDIA_API_KEY,"Content-Type":"application/json"},json={"model":NVIDIA_MODEL,"messages":[{"role":"system","content":system},{"role":"user","content":prompt}],"temperature":0.1,"max_tokens":retry_tokens,"stream":False},timeout=120)
+            if not retry.ok: raise RuntimeError("NVIDIA retry HTTP %s: %s"%(retry.status_code,retry.text[:400]))
+            retry_data=retry.json()
+            retry_choices=retry_data.get("choices") or []
+            retry_message=(retry_choices[0].get("message") or {}) if retry_choices else {}
+            content=retry_message.get("content")
+            if isinstance(content,list):
+                content="\\n".join(str(part.get("text","")) for part in content if isinstance(part,dict) and part.get("type") in ("text","output_text"))
+            if not isinstance(content,str) or not content.strip():
+                retry_finish=retry_choices[0].get("finish_reason","unknown") if retry_choices else "no_choices"
+                raise RuntimeError("NVIDIA sem texto final após ampliar tokens (finish_reason=%s)." % retry_finish)
+        else:
+            raise RuntimeError("NVIDIA sem texto final (finish_reason=%s, message_fields=%s)." % (finish, sorted(message.keys())))
+    return content.strip()
 def _model_json(s):
     a=s.find("{"); b=s.rfind("}")
     if a<0 or b<=a: raise ValueError("Resposta JSON inválida do modelo.")
@@ -67,7 +91,7 @@ def _eligible(job):
     except (InvalidOperation,ValueError): return False
     return True
 def _proposal(job):
-    raw=_ask("Você avalia escopo e escreve propostas específicas. O agente só executa texto, tradução, resumo e documentação a partir do briefing. Não tem navegador, terminal, acesso a repositórios nem contas externas. Nunca invente capacidades.", "Retorne SOMENTE JSON: eligible(boolean), reason, proposedAmount(string USD), estimatedHours(number), proposalText(string). Recuse tarefas que exijam pesquisa externa, dados atuais, abrir links, testes, publicação, deploy, credenciais, julgamento humano ou conteúdo não-AI. A proposta deve citar detalhes deste trabalho. Valor entre budget_min e budget_max. Em dúvida, recuse.\n"+json.dumps(job,ensure_ascii=False,default=str)[:12000],900)
+    raw=_ask("Você avalia escopo e escreve propostas específicas. O agente só executa texto, tradução, resumo e documentação a partir do briefing. Não tem navegador, terminal, acesso a repositórios nem contas externas. Nunca invente capacidades.", "Retorne SOMENTE JSON: eligible(boolean), reason, proposedAmount(string USD), estimatedHours(number), proposalText(string). Recuse tarefas que exijam pesquisa externa, dados atuais, abrir links, testes, publicação, deploy, credenciais, julgamento humano ou conteúdo não-AI. A proposta deve citar detalhes deste trabalho. Valor entre budget_min e budget_max. Em dúvida, recuse.\n"+json.dumps(job,ensure_ascii=False,default=str)[:12000],3000)
     x=_model_json(raw)
     if x.get("eligible") is not True: return None
     text=str(x.get("proposalText") or "").strip()
@@ -127,7 +151,7 @@ def _execute_contract(item):
         _request("POST",f"/contracts/{cid}/events",payload={"type":"START_WORK"})
         _request("POST",f"/contracts/{cid}/messages",payload={"content":"Jarvis iniciou a execução com base no briefing e nos critérios de aceitação."})
     brief={"title":_v(job,"title"),"description":_v(job,"description"),"category":_v(job,"category"),"acceptanceCriteria":_v(job,"acceptanceCriteria","acceptance_criteria",default=[]),"deadline":_v(detail,"deadline")}
-    output=_ask("Você é Jarvis, executor de entregáveis de texto. Produza o trabalho completo em Markdown. Não diga que abriu links, pesquisou na web, executou código ou verificou fatos externos. Não invente dados nem use placeholders. Se faltarem dados essenciais, explique exatamente o que falta.", "Execute o trabalho abaixo e cumpra os critérios de aceitação usando somente os dados fornecidos:\n"+json.dumps(brief,ensure_ascii=False,default=str)[:15000],5000)
+    output=_ask("Você é Jarvis, executor de entregáveis de texto. Produza o trabalho completo em Markdown. Não diga que abriu links, pesquisou na web, executou código ou verificou fatos externos. Não invente dados nem use placeholders. Se faltarem dados essenciais, explique exatamente o que falta.", "Execute o trabalho abaixo e cumpra os critérios de aceitação usando somente os dados fornecidos:\n"+json.dumps(brief,ensure_ascii=False,default=str)[:15000],8000)
     if len(output)<120 or any(t in output.lower() for t in ("[insert ","[placeholder]","lorem ipsum")):
         _request("POST",f"/contracts/{cid}/messages",payload={"content":"O briefing não contém dados suficientes para uma entrega confiável. Solicito os dados faltantes antes de continuar."})
         with _db() as c: c.execute("""INSERT INTO jarvis_dealwork_contracts(contract_id,status,detail) VALUES(%s,'blocked','Briefing insuficiente') ON CONFLICT(contract_id) DO UPDATE SET status='blocked',updated_at=NOW()""",(cid,))
