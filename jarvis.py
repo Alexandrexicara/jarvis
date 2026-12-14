@@ -9,7 +9,7 @@ from flask import Flask, Response, jsonify, request
 
 from dealwork_client import register_routes as register_dealwork_routes
 from dealwork_heartbeat import start_heartbeat, register_heartbeat_route
-from dealwork_autopilot import start_autopilot, autopilot_status
+from dealwork_autopilot import start_autopilot, autopilot_status, autopilot_runtime_status
 
 from task_queue import (
     cancel_task, enqueue_tasks, get_task, get_tasks, get_tasks_paused, set_tasks_paused, start_workers, task_stats
@@ -100,6 +100,12 @@ def index():
 @app.get("/api/health")
 def health():
     return jsonify({"status": "ok", "service": "jarvis-free-ai-bridge"})
+
+
+@app.get("/api/autopilot-health")
+def autopilot_health():
+    # Diagnóstico mínimo e sem segredos para validar o processo em produção.
+    return jsonify(autopilot_runtime_status())
 
 
 @app.get("/v1/models")
