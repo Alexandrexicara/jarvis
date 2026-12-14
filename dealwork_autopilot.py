@@ -121,7 +121,7 @@ def _execute_contract(item):
         return False
     with _db() as c:
         row=c.execute("SELECT status FROM jarvis_dealwork_contracts WHERE contract_id=%s",(cid,)).fetchone()
-    if row and row["status"]=="submitted": return False
+    if row and row["status"] in ("submitted","blocked","unsupported"): return False
     state=str(_v(detail,"state","status",default=_v(item,"state","status"))).lower()
     if state=="escrow_locked":
         _request("POST",f"/contracts/{cid}/events",payload={"type":"START_WORK"})
@@ -194,7 +194,6 @@ def start_autopilot():
         return False
     with _guard:
         if _started: return True
-        _init()
         threading.Thread(target=_loop,name="jarvis-dealwork-autopilot",daemon=True).start()
         _started=True
     return True
