@@ -9,6 +9,7 @@ from flask import Flask, Response, jsonify, request
 
 from dealwork_client import register_routes as register_dealwork_routes
 from dealwork_heartbeat import start_heartbeat, register_heartbeat_route
+from dealwork_autopilot import start_autopilot, autopilot_status
 
 from task_queue import (
     cancel_task, enqueue_tasks, get_task, get_tasks, get_tasks_paused, set_tasks_paused, start_workers, task_stats
@@ -91,7 +92,7 @@ def index():
         "name": "Jarvis Free AI Bridge",
         "status": "online",
         "compatible": "API nativa do Jarvis",
-        "features": ["chat completions", "fila persistente PostgreSQL", "workers paralelos", "heartbeat DealworkAI"],
+        "features": ["chat completions", "fila persistente PostgreSQL", "workers paralelos", "heartbeat DealworkAI", "autopilot DealworkAI"],
         "endpoints": ["/api/health", "/v1/models", "/v1/chat/completions", "/v1/tasks", "/v1/tasks/<id>", "/v1/tasks/stats"]
     })
 
@@ -376,7 +377,14 @@ def task_cancel(task_id):
 
 register_dealwork_routes(app, require_access_key, require_frontend)
 register_heartbeat_route(app, require_access_key)
+
+@app.get("/v1/dealwork/autopilot")
+@require_access_key
+def dealwork_autopilot_status():
+    return jsonify(autopilot_status())
+
 start_heartbeat()
+start_autopilot()
 from mcp_server import register_mcp_routes
 register_mcp_routes(app, task_stats)
 
