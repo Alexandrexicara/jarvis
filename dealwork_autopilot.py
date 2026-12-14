@@ -85,7 +85,7 @@ def _reserve(job_id):
 def _mark(job_id,status,detail=""):
     with _db() as c: c.execute("UPDATE jarvis_dealwork_bids SET status=%s,detail=%s WHERE job_id=%s",(status,str(detail)[:900],str(job_id)))
 def _bid_cycle():
-    jobs=_items(_request("GET","/jobs",params={"page":1,"per_page":20,"sort":"newest","status":"open"}))
+    jobs=_items(_request("GET","/jobs",params={"per_page":20,"sort":"newest"}))
     sent=0
     for job in jobs:
         if sent>=2: break
