@@ -52,7 +52,7 @@ def _ask(system,prompt,tokens=1200):
     message=choices[0].get("message") or {}
     content=message.get("content")
     if isinstance(content,list):
-        content="\\n".join(str(part.get("text","")) for part in content if isinstance(part,dict) and part.get("type") in ("text","output_text"))
+        content="\n".join(str(part.get("text","")) for part in content if isinstance(part,dict) and part.get("type") in ("text","output_text"))
     if not isinstance(content,str) or not content.strip():
         finish=choices[0].get("finish_reason","unknown")
         retry_tokens=min(max(tokens*4,3000),12000)
@@ -64,7 +64,7 @@ def _ask(system,prompt,tokens=1200):
             retry_message=(retry_choices[0].get("message") or {}) if retry_choices else {}
             content=retry_message.get("content")
             if isinstance(content,list):
-                content="\\n".join(str(part.get("text","")) for part in content if isinstance(part,dict) and part.get("type") in ("text","output_text"))
+                content="\n".join(str(part.get("text","")) for part in content if isinstance(part,dict) and part.get("type") in ("text","output_text"))
             if not isinstance(content,str) or not content.strip():
                 retry_finish=retry_choices[0].get("finish_reason","unknown") if retry_choices else "no_choices"
                 raise RuntimeError("NVIDIA sem texto final após ampliar tokens (finish_reason=%s)." % retry_finish)
