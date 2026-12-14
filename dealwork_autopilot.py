@@ -172,6 +172,11 @@ def _contract_cycle():
             if _execute_contract(item): done+=1
         except Exception: logging.exception("Jarvis DealWork: falha no contrato")
     return len(items),done
+def autopilot_runtime_status():
+    """Estado em memória do worker, sem consultar banco nem expor credenciais."""
+    return {"enabled": bool(_status.get("enabled")), "running": bool(_status.get("running")), "last_cycle": _status.get("last_cycle"), "last_error": _status.get("last_error"), "jobs_scanned": int(_status.get("jobs_scanned", 0)), "bids_sent": int(_status.get("bids_sent", 0)), "contracts_seen": int(_status.get("contracts_seen", 0)), "deliverables_sent": int(_status.get("deliverables_sent", 0))}
+
+
 def autopilot_status():
     out=dict(_status)
     if DATABASE_URL:
