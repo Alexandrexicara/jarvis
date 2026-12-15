@@ -1,9 +1,93 @@
 import os
 import secrets
+import json
+import psycopg
 import requests
 from flask import jsonify, request
 
 SUPPORTED_PROTOCOLS = ("2025-03-26", "2025-06-18", "2025-11-25")
+SUPERBOT_MCP_URL = "https://superbot.gg/mcp"
+SUPERBOT_INSTALL_URL = "https://superbot.gg/mcp/install"
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+
+def _superbot_db():
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL não configurada; não é possível guardar a autorização do Superbot.")
+    conn = psycopg.connect(DATABASE_URL, connect_timeout=10)
+    conn.execute("""CREATE TABLE IF NOT EXISTS jarvis_superbot_connection (
+        id SMALLINT PRIMARY KEY CHECK (id = 1),
+        install_token TEXT NOT NULL,
+        link_url TEXT,
+        approved BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    conn.commit()
+    return conn
+
+
+def _superbot_token():
+    env_token = os.getenv("SUPERBOT_MCP_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    with _superbot_db() as conn:
+        row = conn.execute("SELECT install_token FROM jarvis_superbot_connection WHERE id=1").fetchone()
+        return row[0] if row else ""
+
+
+def _superbot_rpc(token, method, params=None, request_id=1):
+    response = requests.post(
+        SUPERBOT_MCP_URL,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+        json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}},
+        timeout=90,
+    )
+    if not response.ok:
+        raise RuntimeError("Superbot MCP HTTP %s: %s" % (response.status_code, response.text[:500]))
+    if "text/event-stream" in response.headers.get("Content-Type", ""):
+        for line in response.text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    data = json.loads(line[5:].strip())
+                    if isinstance(data, dict) and data.get("jsonrpc") == "2.0":
+                        if data.get("error"):
+                            raise RuntimeError(str(data["error"])[:500])
+                        return data.get("result", data)
+                except ValueError:
+                    continue
+        raise RuntimeError("Superbot retornou um fluxo MCP sem resposta JSON-RPC legível.")
+    data = response.json()
+    if data.get("error"):
+        raise RuntimeError(str(data["error"])[:500])
+    return data.get("result", data)
+
+
+def _superbot_connect():
+    response = requests.post(SUPERBOT_INSTALL_URL, data={"client": "codex"}, headers={"Accept": "application/json"}, timeout=30)
+    if not response.ok:
+        raise RuntimeError("Superbot install HTTP %s: %s" % (response.status_code, response.text[:500]))
+    data = response.json()
+    token = str(data.get("token") or data.get("key") or "").strip()
+    config = str(data.get("config_toml") or "")
+    if not token and config:
+        for line in config.splitlines():
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() in ("bearer_token", "token", "key"):
+                token = value.strip().strip('"').strip("'")
+                if token:
+                    break
+    link_url = str(data.get("link_url") or "").strip()
+    if not token or not link_url.startswith("https://superbot.gg/"):
+        raise RuntimeError("Resposta de instalação não trouxe token e link_url válidos; nenhum segredo foi exibido ou salvo.")
+    with _superbot_db() as conn:
+        conn.execute("""INSERT INTO jarvis_superbot_connection(id,install_token,link_url,approved,updated_at)
+            VALUES(1,%s,%s,FALSE,NOW()) ON CONFLICT(id) DO UPDATE SET install_token=EXCLUDED.install_token,
+            link_url=EXCLUDED.link_url,approved=FALSE,updated_at=NOW()""", (token, link_url))
+        conn.commit()
+    return {"status": "approval_required", "link_url": link_url, "expires_in": data.get("expires_in", 900), "message": "Abra o link e aprove a instalação para autorizar o Jarvis."}
+
 
 TOOLS = [
     {
@@ -23,6 +107,21 @@ TOOLS = [
             "required": ["prompt"],
             "additionalProperties": False,
         },
+    },
+    {
+        "name": "jarvis_superbot_connect",
+        "description": "Inicia a instalação oficial do Superbot MCP e retorna o link para o proprietário aprovar. Não exibe a credencial.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "jarvis_superbot_status",
+        "description": "Verifica a autorização e testa a conexão MCP com o Superbot.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "jarvis_superbot_delegate",
+        "description": "Envia uma tarefa ao agente Superbot pela ferramenta MCP oficial.",
+        "inputSchema": {"type": "object", "properties": {"intent": {"type": "string", "minLength": 5, "description": "Tarefa a executar no Superbot."}}, "required": ["intent"], "additionalProperties": False},
     },
     {
         "name": "jarvis_task_stats",
@@ -104,6 +203,30 @@ def register_mcp_routes(app, task_stats_fn):
                     }
                 elif name == "jarvis_task_stats":
                     result = task_stats_fn()
+                elif name == "jarvis_superbot_connect":
+                    result = _superbot_connect()
+                elif name == "jarvis_superbot_status":
+                    token = _superbot_token()
+                    if not token:
+                        result = {"status": "not_connected", "message": "Use jarvis_superbot_connect para iniciar a autorização."}
+                    else:
+                        init = _superbot_rpc(token, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "jarvis", "version": "1.0.0"}})
+                        tools_result = _superbot_rpc(token, "tools/list", {})
+                        available = [item.get("name") for item in tools_result.get("tools", [])]
+                        result = {"status": "connected", "server": init.get("serverInfo", {}), "tools": available}
+                elif name == "jarvis_superbot_delegate":
+                    intent = str(arguments.get("intent") or "").strip()
+                    if len(intent) < 5:
+                        raise ValueError("Descreva a tarefa com pelo menos cinco caracteres.")
+                    token = _superbot_token()
+                    if not token:
+                        raise RuntimeError("Superbot ainda não foi autorizado. Execute jarvis_superbot_connect.")
+                    _superbot_rpc(token, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "jarvis", "version": "1.0.0"}})
+                    available = _superbot_rpc(token, "tools/list", {})
+                    superbot_tool = next((item for item in available.get("tools", []) if item.get("name") == "superbot"), None)
+                    if not superbot_tool:
+                        raise RuntimeError("O servidor Superbot não publicou a ferramenta 'superbot'.")
+                    result = _superbot_rpc(token, "tools/call", {"name": "superbot", "arguments": {"intent": intent}})
                 elif name == "jarvis_chat":
                     prompt = str(arguments.get("prompt") or "").strip()
                     context = str(arguments.get("context") or "").strip()
